@@ -1,0 +1,28 @@
+pkgname=castme
+pkgver=0.1.0
+pkgrel=4
+pkgdesc='Mirror, extend, or switch to a connected display on Hyprland'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'hyprland')
+install=castme.install
+makedepends=('gcc' 'make')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  ./bin/build
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 build/castme "$pkgdir/usr/bin/castme"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$startdir/castme.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/castme.svg"
+  for size in 32 48 64 128 256 512; do
+    install -Dm644 "$startdir/icons/castme-$size.png" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/castme.png"
+  done
+  install -Dm644 "$startdir/castme.desktop" "$pkgdir/usr/share/applications/castme.desktop"
+  install -Dm644 "$startdir/castme-daemon.desktop" "$pkgdir/etc/xdg/autostart/castme-daemon.desktop"
+}

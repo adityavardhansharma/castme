@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CastME display watcher
+Comment=Mirrors a display as soon as it's plugged in
+Exec=castme daemon --login
+Icon=castme
+NoDisplay=true
+Terminal=false
+X-GNOME-Autostart-enabled=true

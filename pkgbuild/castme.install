@@ -1,0 +1,9 @@
+# The running CastME watcher notices its binary is gone and undoes everything
+# in the user's session (display layout, scale, cursor, mouse buttons). This
+# is the fallback for settings left behind when it wasn't running.
+post_remove() {
+  for dir in /home/*/.config/castme /root/.config/castme; do
+    [ -d "$dir" ] && rm -rf "$dir"
+  done
+  echo "CastME removed. Its settings were deleted; open apps are reset within a few seconds."
+}

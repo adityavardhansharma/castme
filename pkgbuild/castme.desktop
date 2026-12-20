@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CastME
+Comment=Mirror, extend, or switch to a connected display
+Exec=castme
+Icon=castme
+Terminal=false
+Categories=Utility;Settings;HardwareSettings;
+Keywords=display;monitor;screen;mirror;extend;projector;tv;hdmi;
+StartupWMClass=castme
