@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+"$ROOT/bin/build"
+cd "$ROOT/pkgbuild"
+makepkg -fsi "$@"
+
+# Start the hotplug watcher now, so a display plugged in before the next login
+# already mirrors. It exits on its own if one is already running.
+if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+  setsid -f castme daemon >/dev/null 2>&1 </dev/null || true
+fi
