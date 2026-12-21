@@ -14,10 +14,19 @@ Cursor::Cursor(const QString &hyprctl, const QString &settingsFile, QObject *par
 
 void Cursor::reload() {
     // The session's size until the user picks one here.
-    const int stored = QSettings(m_settingsFile, QSettings::IniFormat).value("cursorSize").toInt();
+    QSettings settings(m_settingsFile, QSettings::IniFormat);
+    const int own = settings.value("cursorSize").toInt();
+    const int stored = m_profile.isEmpty() ? own : settings.value("profiles/" + m_profile + "/cursorSize", own).toInt();
     const int session = qEnvironmentVariableIntValue("XCURSOR_SIZE");
     m_size = stored > 0 ? stored : session > 0 ? session : 24;
     emit changed();
+}
+
+void Cursor::setProfile(const QString &key) {
+    if (key == m_profile)
+        return;
+    m_profile = key;
+    reload();
 }
 
 QString Cursor::theme() const {
@@ -43,11 +52,30 @@ int Cursor::step(int size, int direction) {
     return 16;
 }
 
+bool Cursor::everPicked(const QString &settingsFile) {
+    for (const auto &key : QSettings(settingsFile, QSettings::IniFormat).allKeys())
+        if (key.endsWith("cursorSize"))
+            return true;
+    return false;
+}
+
 bool Cursor::bigger() { return setSize(step(m_size, 1)); }
 bool Cursor::smaller() { return setSize(step(m_size, -1)); }
 
 bool Cursor::setSize(int size) {
     size = qBound(minimum(), size, maximum());
+    if (!send(size))
+        return false;
+    QSettings(m_settingsFile, QSettings::IniFormat)
+        .setValue(m_profile.isEmpty() ? "cursorSize" : "profiles/" + m_profile + "/cursorSize", size);
+    m_size = size;
+    m_error.clear();
+    emit saved();
+    emit changed();
+    return true;
+}
+
+bool Cursor::send(int size) {
     if (m_hyprctl.isEmpty()) {
         setError(tr("Couldn't run hyprctl. Is Hyprland installed?"));
         return false;
@@ -66,16 +94,13 @@ bool Cursor::setSize(int size) {
     if (!gsettings.isEmpty() && m_hyprctl.endsWith("/hyprctl") && m_settingsFile.startsWith(QDir::homePath()))
         QProcess::execute(gsettings, {"set", "org.gnome.desktop.interface", "cursor-size", QString::number(size)});
 
-    QSettings(m_settingsFile, QSettings::IniFormat).setValue("cursorSize", size);
-    m_size = size;
-    m_error.clear();
-    emit changed();
     return true;
 }
 
 void Cursor::restore() {
-    if (QSettings(m_settingsFile, QSettings::IniFormat).contains("cursorSize"))
-        setSize(m_size);
+    // Until a size is picked somewhere, the pointer is left to the session.
+    if (everPicked(m_settingsFile))
+        send(m_size);
 }
 
 void Cursor::setError(const QString &error) {

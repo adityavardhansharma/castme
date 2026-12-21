@@ -2,7 +2,6 @@
 
 #include <QDir>
 #include <QProcess>
-#include <QSettings>
 #include <QStandardPaths>
 
 #include "cursor.h"
@@ -24,7 +23,7 @@ bool run(const QString &program, const QStringList &arguments, QString *error) {
 bool Reset::everything(QString *error, const QString &hyprctlPath, const QString &settingsDirectory) {
     const QString directory = settingsDirectory.isEmpty() ? QDir::homePath() + "/.config/castme" : settingsDirectory;
     const QString hyprctl = hyprctlPath.isEmpty() ? QStandardPaths::findExecutable("hyprctl") : hyprctlPath;
-    const bool changedCursor = QSettings(directory + "/castme.conf", QSettings::IniFormat).contains("cursorSize");
+    const bool changedCursor = Cursor::everPicked(directory + "/castme.conf");
     bool ok = true;
 
     if (!hyprctl.isEmpty()) {

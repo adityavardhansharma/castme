@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -39,6 +40,12 @@ QList<Monitor> Displays::parse(const QByteArray &json) {
         m.id = object.value("id").toInt();
         m.name = object.value("name").toString();
         m.description = object.value("description").toString();
+        // "Dell Inc." + "DELL U2720Q" reads better without the maker twice.
+        const auto make = object.value("make").toString().simplified();
+        const auto model = object.value("model").toString().simplified();
+        m.label = model.startsWith(make.section(' ', 0, 0), Qt::CaseInsensitive) ? model : make + " " + model;
+        if (model.isEmpty())
+            m.label = m.description.isEmpty() ? m.name : m.description;
         m.width = object.value("width").toInt();
         m.height = object.value("height").toInt();
         m.scale = object.value("scale").toDouble(1.0);
@@ -94,6 +101,7 @@ QVariantList Displays::displays() const {
         list.append(QVariantMap{
             {"name", m.name},
             {"description", m.description},
+            {"label", m.label},
             {"width", m.width},
             {"height", m.height},
             {"disabled", m.disabled},
@@ -129,29 +137,163 @@ void Displays::setConnectMode(const QString &mode) {
 }
 
 QString Displays::extendSide() const {
-    const auto side = QSettings(m_settingsFile, QSettings::IniFormat).value("extendSide", "right").toString();
+    auto side = setting(profileGroup() + "side").toString();
+    if (side.isEmpty())
+        side = setting("extendSide", "right").toString();
     return side == "left" || side == "right" || side == "up" || side == "down" ? side : "right";
 }
 
 void Displays::setExtendSide(const QString &side) {
     if (!(side == "left" || side == "right" || side == "up" || side == "down") || side == extendSide())
         return;
-    QSettings(m_settingsFile, QSettings::IniFormat).setValue("extendSide", side);
+    if (profileKey().isEmpty()) {
+        setSetting("extendSide", side);
+    } else {
+        ensureProfile();
+        setSetting(profileGroup() + "side", side);
+    }
     emit settingsChanged();
 }
 
-// A display's own scale is remembered while it is on and unmirrored, so turning
-// it back on later restores the size the user had (Omarchy's 1.6 on a laptop).
-QString Displays::chosenScale(const QString &name) const {
-    return QSettings(m_settingsFile, QSettings::IniFormat).value("chosenScale/" + name).toString();
+QVariant Displays::setting(const QString &key, const QVariant &fallback) const {
+    return QSettings(m_settingsFile, QSettings::IniFormat).value(key, fallback);
 }
 
+void Displays::setSetting(const QString &key, const QVariant &value) {
+    QSettings settings(m_settingsFile, QSettings::IniFormat);
+    if (settings.value(key) != value)
+        settings.setValue(key, value);
+}
+
+QList<Monitor> Displays::externals() const {
+    QList<Monitor> list;
+    const int primary = primaryIndex();
+    for (int i = 0; i < m_monitors.size(); ++i)
+        if (i != primary)
+            list.append(m_monitors[i]);
+    return list;
+}
+
+bool Displays::isPrimary(const Monitor &monitor) const {
+    const int primary = primaryIndex();
+    return primary >= 0 && m_monitors[primary].name == monitor.name;
+}
+
+// The description holds the maker, model, and serial. It is hashed because it
+// can contain characters that settings keys can't.
+QString Displays::identity(const Monitor &monitor) {
+    QString text = monitor.description;
+    text.remove(" (" + monitor.name + ")"); // Older Hyprland adds the port.
+    if (text.isEmpty())
+        text = monitor.name;
+    return QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
+}
+
+QString Displays::profileKey() const {
+    QStringList ids;
+    for (const auto &e : externals())
+        ids.append(identity(e));
+    ids.sort();
+    return ids.join('-');
+}
+
+QString Displays::profileGroup() const { return "profiles/" + profileKey() + "/"; }
+
+QString Displays::profileName() const {
+    QStringList names;
+    for (const auto &e : externals())
+        names.append(e.label);
+    names.sort();
+    return names.join(" + ");
+}
+
+QVariantList Displays::profiles() const {
+    QVariantList list;
+    QSettings settings(m_settingsFile, QSettings::IniFormat);
+    settings.beginGroup("profiles");
+    for (const auto &key : settings.childGroups()) {
+        const auto name = settings.value(key + "/name").toString();
+        if (name.isEmpty())
+            continue;
+        // One scale to show; a set of several displays has no single one.
+        const double scale = settings.value(key + "/scale/" + key).toDouble();
+        list.append(QVariantMap{
+            {"key", key},
+            {"name", name},
+            {"mode", settings.value(key + "/mode").toString()},
+            {"side", settings.value(key + "/side", "right").toString()},
+            {"scale", scale},
+            {"cursorSize", settings.value(key + "/cursorSize").toInt()},
+            {"connected", key == profileKey()},
+        });
+    }
+    std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
+        const auto x = a.toMap(), y = b.toMap();
+        if (x["connected"].toBool() != y["connected"].toBool())
+            return x["connected"].toBool();
+        return x["name"].toString().localeAwareCompare(y["name"].toString()) < 0;
+    });
+    return list;
+}
+
+void Displays::ensureProfile(const QString &initialMode) {
+    if (profileKey().isEmpty() || !setting(profileGroup() + "name").toString().isEmpty())
+        return;
+    const QString mode = initialMode.isEmpty() ? this->mode() : initialMode;
+    const QString side = extendSide();
+    setSetting(profileGroup() + "name", profileName());
+    setSetting(profileGroup() + "side", side);
+    if (isMode(mode)) // "keep" leaves the arrangement to Hyprland's config.
+        setSetting(profileGroup() + "mode", mode);
+
+    // Before profiles, scales were kept per port. The first display seen on
+    // that port since then is the one they were picked for.
+    for (const auto &e : externals()) {
+        const QString old = "chosenScale/" + e.name;
+        if (!setting(old).toString().isEmpty())
+            setSetting(profileGroup() + "scale/" + identity(e), setting(old));
+        QSettings(m_settingsFile, QSettings::IniFormat).remove(old);
+    }
+    emit changed();
+}
+
+void Displays::forgetProfile(const QString &key) {
+    if (key.isEmpty() || key.contains('/'))
+        return;
+    QSettings(m_settingsFile, QSettings::IniFormat).remove("profiles/" + key);
+    emit changed();
+    emit settingsChanged();
+}
+
+bool Displays::applyProfile() {
+    refresh();
+    if (!m_error.isEmpty())
+        return false;
+    if (profileKey().isEmpty()) {
+        // The external display went away while the laptop screen was off.
+        const Monitor &only = m_monitors.first();
+        if (only.disabled)
+            return send({only.name, false, "0x0", scaleFor(only), {}});
+        return restoreScales();
+    }
+    ensureProfile(connectMode());
+    const auto mode = setting(profileGroup() + "mode").toString();
+    return isMode(mode) ? arrange(mode) : restoreScales();
+}
+
+// The scale picked for a display: in the profile, or the laptop's own.
+QString Displays::chosenScale(const Monitor &monitor) const {
+    const auto inProfile = setting(profileGroup() + "scale/" + identity(monitor)).toString();
+    if (!inProfile.isEmpty() || !isPrimary(monitor))
+        return inProfile;
+    return setting("chosenScale/" + monitor.name).toString();
+}
+
+// Without a pick, a display keeps the scale it had when it was last on and
+// unmirrored (Omarchy's 1.6 on a laptop), so turning it back on restores it.
 QString Displays::scaleFor(const Monitor &monitor) const {
-    const auto chosen = chosenScale(monitor.name);
-    if (!chosen.isEmpty())
-        return chosen;
-    const auto stored = QSettings(m_settingsFile, QSettings::IniFormat).value("scale/" + monitor.name).toString();
-    return stored.isEmpty() ? "auto" : stored;
+    const auto chosen = chosenScale(monitor);
+    return chosen.isEmpty() ? setting("seenScale/" + identity(monitor), "auto").toString() : chosen;
 }
 
 void Displays::refresh() {
@@ -168,10 +310,9 @@ void Displays::refresh() {
         return;
     }
 
-    QSettings settings(m_settingsFile, QSettings::IniFormat);
     for (const auto &m : monitors)
         if (!m.disabled && m.mirrorOf.isEmpty() && m.scale > 0)
-            settings.setValue("scale/" + m.name, QString::number(m.scale, 'g', 6));
+            setSetting("seenScale/" + identity(m), QString::number(m.scale, 'g', 6));
 
     m_monitors = monitors;
     m_error.clear();
@@ -184,10 +325,7 @@ QList<Displays::Rule> Displays::rulesListFor(const QString &mode, const QString 
     if (primary < 0 || m_monitors.size() < 2)
         return rules;
     const Monitor &p = m_monitors[primary];
-    QList<Monitor> externals;
-    for (int i = 0; i < m_monitors.size(); ++i)
-        if (i != primary)
-            externals.append(m_monitors[i]);
+    const auto externals = this->externals();
 
     // Displays are always turned on before others are turned off, so there is
     // never a moment with no screen at all.
@@ -280,9 +418,16 @@ bool Displays::setScale(const QString &name, double scale) {
     }
 
     const QString value = QString::number(scale, 'f', 6);
-    QSettings settings(m_settingsFile, QSettings::IniFormat);
-    settings.setValue("chosenScale/" + name, value);
-    settings.sync();
+    if (profileKey().isEmpty()) {
+        setSetting("chosenScale/" + name, value);
+    } else {
+        // Remember the laptop's usual scale before a profile changes it, so
+        // unplugging can go back to it.
+        if (isPrimary(*monitor) && setting("chosenScale/" + name).toString().isEmpty() && !monitor->disabled)
+            setSetting("chosenScale/" + name, QString::number(monitor->scale, 'f', 6));
+        ensureProfile();
+        setSetting(profileGroup() + "scale/" + identity(*monitor), value);
+    }
     if (monitor->disabled)
         return true; // Used when it's turned on again.
 
@@ -290,24 +435,22 @@ bool Displays::setScale(const QString &name, double scale) {
     // arrangement is sent again to keep the screens side by side.
     const QString current = mode();
     if (isMode(current))
-        return apply(current);
+        return arrange(current);
     if (!send({name, false, "0x0", value, {}}))
         return false;
     QTimer::singleShot(400, this, &Displays::refresh);
     return true;
 }
 
-void Displays::restoreScales() {
-    refresh();
-    if (!m_error.isEmpty())
-        return;
+bool Displays::restoreScales() {
     for (const auto &m : m_monitors) {
-        const auto chosen = chosenScale(m.name);
-        if (!m.disabled && m.mirrorOf.isEmpty() && !chosen.isEmpty() && std::abs(chosen.toDouble() - m.scale) > 0.01) {
-            setScale(m.name, chosen.toDouble());
-            return; // One pass re-sends every display's rule.
-        }
+        const auto chosen = chosenScale(m);
+        if (m.disabled || !m.mirrorOf.isEmpty() || chosen.isEmpty() || std::abs(chosen.toDouble() - m.scale) < 0.01)
+            continue;
+        // One pass re-sends every display's rule.
+        return isMode(mode()) ? arrange(mode()) : send({m.name, false, "0x0", chosen, {}});
     }
+    return true;
 }
 
 bool Displays::resetAll() {
@@ -321,11 +464,21 @@ bool Displays::resetAll() {
 }
 
 bool Displays::extendTo(const QString &side) {
+    refresh(); // The side belongs to whichever display is connected now.
     setExtendSide(side);
     return apply("extend");
 }
 
 bool Displays::apply(const QString &mode) {
+    if (!arrange(mode))
+        return false;
+    ensureProfile(mode);
+    setSetting(profileGroup() + "mode", mode);
+    emit settingsChanged();
+    return true;
+}
+
+bool Displays::arrange(const QString &mode) {
     if (!isMode(mode))
         return false;
     refresh();

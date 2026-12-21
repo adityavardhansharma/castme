@@ -1,6 +1,6 @@
 pkgname=castme
 pkgver=0.1.0
-pkgrel=4
+pkgrel=5
 pkgdesc='Mirror, extend, or switch to a connected display on Hyprland'
 arch=('x86_64' 'aarch64')
 license=('MIT')

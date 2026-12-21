@@ -109,14 +109,90 @@ private slots:
         QVERIFY(!displays.error().isEmpty());
     }
 
-    void onlyNewExternalDisplaysCountAsPlugIns()
+    void newDisplayGetsItsOwnProfile()
     {
-        const QSet<QString> known{"eDP-1", "HDMI-A-1"};
-        QVERIFY(Daemon::isNewExternal("monitoraddedv2", "2,DP-1,Projector", known));
-        QVERIFY(Daemon::isNewExternal("monitoradded", "DP-1", known));
-        QVERIFY(!Daemon::isNewExternal("monitoraddedv2", "1,HDMI-A-1,TV", known));
-        QVERIFY(!Daemon::isNewExternal("monitoraddedv2", "0,eDP-1,Panel", {}));
-        QVERIFY(!Daemon::isNewExternal("workspace", "2", known));
+        QTemporaryDir dir;
+        const auto conf = dir.filePath("castme.conf");
+        const auto hyprctl = fakeHyprctl(dir, twoDisplays);
+        Displays displays(hyprctl, conf);
+        QVERIFY(displays.applyProfile()); // First plug-in: the mirror default.
+        QVERIFY(readLog(dir).contains("mirror = \"eDP-1\""));
+        QVERIFY(displays.extendTo("left"));
+        QVERIFY(displays.setScale("HDMI-A-1", 2.0));
+
+        // Another display on the same port starts fresh.
+        QByteArray other = twoDisplays;
+        other.replace("\"TV\"", "\"Projector\"");
+        fakeHyprctl(dir, other);
+        QFile::remove(dir.filePath("log"));
+        QVERIFY(displays.applyProfile());
+        auto log = readLog(dir);
+        QVERIFY(log.contains("mirror = \"eDP-1\""));
+        QVERIFY(!log.contains("scale = 2.0"));
+        QCOMPARE(displays.profiles().size(), 2);
+
+        // The TV back on another port gets what was picked for it.
+        QByteArray moved = twoDisplays;
+        moved.replace("HDMI-A-1", "DP-3");
+        fakeHyprctl(dir, moved);
+        QFile::remove(dir.filePath("log"));
+        Displays later(hyprctl, conf);
+        QVERIFY(later.applyProfile());
+        log = readLog(dir);
+        QVERIFY(log.contains("output = \"DP-3\", mode = \"preferred\", position = \"auto-left\", scale = 2.0"));
+        QCOMPARE(later.profiles().size(), 2);
+
+        later.forgetProfile(later.profileKey());
+        QCOMPARE(later.profiles().size(), 1);
+    }
+
+    void profileCarriesOverEarlierSettings()
+    {
+        QTemporaryDir dir;
+        const auto conf = dir.filePath("castme.conf");
+        write(conf, "[General]\ncursorSize=32\nextendSide=left\n\n[chosenScale]\nHDMI-A-1=1.500000\n");
+        Displays displays(fakeHyprctl(dir, twoDisplays), conf);
+        displays.refresh();
+        displays.ensureProfile();
+        const auto profile = displays.profiles().value(0).toMap();
+        QCOMPARE(profile["mode"].toString(), QString("extend")); // As it is now.
+        QCOMPARE(profile["side"].toString(), QString("left"));
+        QCOMPARE(profile["scale"].toDouble(), 1.5);
+    }
+
+    void unpluggingReturnsToTheLaptop()
+    {
+        QTemporaryDir dir;
+        const auto conf = dir.filePath("castme.conf");
+        const auto hyprctl = fakeHyprctl(dir, twoDisplays);
+        Displays displays(hyprctl, conf);
+        Mouse mouse(hyprctl, conf);
+        Cursor cursor(hyprctl, conf);
+        QVERIFY(cursor.setSize(28));
+        Daemon daemon(&displays, &mouse, &cursor, false);
+        QVERIFY(displays.setScale("eDP-1", 2.0)); // Only while the TV is there.
+        QVERIFY(cursor.setSize(64));
+
+        // Unplugged in "external only": the laptop screen is off.
+        fakeHyprctl(dir, R"([{"id":0,"name":"eDP-1","description":"Laptop panel","width":2560,"height":1440,"scale":2,"disabled":true,"mirrorOf":"none"}])");
+        QFile::remove(dir.filePath("log"));
+        daemon.settle();
+        auto log = readLog(dir);
+        QVERIFY(log.contains("output = \"eDP-1\", mode = \"preferred\", position = \"0x0\", scale = 1.6"));
+        QVERIFY(log.contains("disabled = false"));
+        QVERIFY(log.contains("setcursor") && log.contains(" 28"));
+
+        fakeHyprctl(dir, twoDisplays);
+        QFile::remove(dir.filePath("log"));
+        daemon.settle();
+        log = readLog(dir);
+        QVERIFY(log.contains("scale = 2.0"));
+        QVERIFY(log.contains(" 64"));
+
+        // Nothing changed, so nothing is sent.
+        QFile::remove(dir.filePath("log"));
+        daemon.settle();
+        QVERIFY(readLog(dir).isEmpty());
     }
 
     void offersOnlyCleanScales()

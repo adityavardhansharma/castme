@@ -3,18 +3,31 @@
 ![CastME](docs/screenshot.png)
 
 Pick how a connected TV, monitor, or projector is used on Hyprland: one click
-to mirror, extend, or show only one of the screens. When a display is plugged
-in, CastME mirrors it automatically (change that under "When a display is
-plugged in").
+to mirror, extend, or show only one of the screens. A display plugged in for
+the first time is mirrored automatically (change that under "Start new displays
+with"), and after that CastME remembers what you picked for it.
 
 Changes are runtime monitor rules sent through `hyprctl`, so your Hyprland
 config files are never edited; `hyprctl reload` returns to them.
 
+## Profiles
+
+Every display you connect gets its own profile, made automatically: the
+arrangement, the side it extends to, scaling, and cursor size. Change any of
+them while it is connected and they come back the next time it is, on any port.
+Unplug it and the laptop returns to its own scaling and cursor size. Two
+displays connected together share a profile for that pair. Mouse buttons are the
+same everywhere.
+
+Displays are told apart by maker, model, and serial number, so two identical
+TVs that report the same serial share a profile. **Forget** makes a display
+start fresh the next time it is connected.
+
 ## Size
 
 Under **Size**, pick each display's scaling (only scales that divide the
-resolution cleanly are offered) and the cursor size. Both are remembered and
-put back at login.
+resolution cleanly are offered) and the cursor size. Both are remembered for
+the connected display and put back at login.
 
 ## Mouse
 
@@ -53,9 +66,10 @@ castme scale <display> <scale>   # e.g. castme scale eDP-1 1.25
 castme cursor <size|bigger|smaller>
 castme cycle
 castme button <front|back> <action>
+castme profiles [forget <number>]
 castme reset
 castme status [--json]
-castme daemon        # started at login; applies the plug-in default
+castme daemon        # started at login; applies a display's profile when it connects
 ```
 
 Handy for keybindings, e.g. bind `castme mirror` to a key.

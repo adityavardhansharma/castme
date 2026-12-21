@@ -5,7 +5,8 @@
 
 // The pointer's size, everywhere: Hyprland draws it (hyprctl setcursor) and
 // GTK apps read it from GNOME's interface settings. The size picked is
-// remembered and put back at login.
+// remembered for the connected display's profile, or for the laptop alone, and
+// put back at login and when that display is connected again.
 class Cursor : public QObject {
     Q_OBJECT
     Q_PROPERTY(int size READ size NOTIFY changed)
@@ -25,6 +26,9 @@ public:
     Q_INVOKABLE bool setSize(int size);
     Q_INVOKABLE bool bigger();
     Q_INVOKABLE bool smaller();
+    // Switches to a profile's size (empty for the laptop's own) without
+    // changing the pointer yet; restore() does that.
+    void setProfile(const QString &key);
     void restore();
     Q_INVOKABLE void reload();
 
@@ -32,14 +36,20 @@ public:
     // from small to huge.
     static int step(int size, int direction);
 
+    // Whether a size was ever picked, for the laptop or in any profile.
+    static bool everPicked(const QString &settingsFile);
+
 signals:
     void changed();
+    void saved();
 
 private:
+    bool send(int size);
     void setError(const QString &error);
 
     QString m_hyprctl;
     QString m_settingsFile;
+    QString m_profile;
     int m_size = 24;
     QString m_error;
 };

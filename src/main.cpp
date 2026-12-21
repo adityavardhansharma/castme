@@ -38,9 +38,10 @@ static const char *usage =
     "  cursor <size|bigger|smaller>  Set the pointer size in pixels\n"
     "  cycle                     Switch to the next arrangement: mirror, extend, laptop\n"
     "  button <front|back> <action>  Set what a mouse side button does\n"
+    "  profiles [forget <number>]  List the remembered displays, or forget one\n"
     "  reset                     Undo every change CastME made and forget its settings\n"
     "  status [--json]           Show the displays and the current arrangement\n"
-    "  daemon [--login]          Apply the plug-in default whenever a display connects\n";
+    "  daemon [--login]          Apply a display's profile whenever it connects\n";
 
 static QString lockPath() {
     auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
@@ -56,14 +57,9 @@ static int runCli(const QStringList &args) {
         QLockFile lock(lockPath());
         if (!lock.tryLock(0))
             return 0; // Already running.
-        // Hyprland starts from its config at login, so put back the scales
-        // and pointer size picked in CastME.
-        if (args.contains("--login")) {
-            Cursor().restore();
-            displays.restoreScales();
-        }
         Mouse mouse;
-        Daemon daemon(&displays, &mouse, args.contains("--login"));
+        Cursor cursor;
+        Daemon daemon(&displays, &mouse, &cursor, args.contains("--login"));
         return QCoreApplication::exec();
     }
 
@@ -119,6 +115,9 @@ static int runCli(const QStringList &args) {
 
     if (command == "cursor") {
         Cursor cursor;
+        displays.refresh();
+        cursor.setProfile(displays.profileKey());
+        QObject::connect(&cursor, &Cursor::saved, [&] { displays.ensureProfile(); });
         const auto value = args.value(1);
         bool ok = false;
         const int size = value.toInt(&ok);
@@ -132,8 +131,35 @@ static int runCli(const QStringList &args) {
         return done ? 0 : 1;
     }
 
+    if (command == "profiles") {
+        displays.refresh();
+        const auto profiles = displays.profiles();
+        if (args.value(1) == "forget") {
+            const int number = args.value(2).toInt();
+            if (number < 1 || number > profiles.size()) {
+                err << usage;
+                return 1;
+            }
+            displays.forgetProfile(profiles[number - 1].toMap().value("key").toString());
+            return 0;
+        }
+        for (int i = 0; i < profiles.size(); ++i) {
+            const auto p = profiles[i].toMap();
+            const auto mode = p["mode"].toString();
+            out << i + 1 << "  " << p["name"].toString() << "  " << (mode.isEmpty() ? "unchanged" : mode);
+            if (p["scale"].toDouble() > 0)
+                out << "  @" << p["scale"].toDouble();
+            if (p["cursorSize"].toInt() > 0)
+                out << "  cursor: " << p["cursorSize"].toInt() << "px";
+            out << (p["connected"].toBool() ? "  [connected]" : "") << Qt::endl;
+        }
+        return 0;
+    }
+
     if (command == "status") {
         displays.refresh();
+        Cursor cursor;
+        cursor.setProfile(displays.profileKey());
         if (!displays.error().isEmpty()) {
             err << displays.error() << Qt::endl;
             return 1;
@@ -144,12 +170,13 @@ static int runCli(const QStringList &args) {
                 list.append(QJsonObject::fromVariantMap(d.toMap()));
             out << QJsonDocument(QJsonObject{{"mode", displays.mode()},
                                              {"connectMode", displays.connectMode()},
-                                             {"cursorSize", Cursor().size()},
+                                             {"profile", displays.profileName()},
+                                             {"cursorSize", cursor.size()},
                                              {"displays", list}}).toJson(QJsonDocument::Compact)
                 << Qt::endl;
         } else {
-            out << "mode: " << displays.mode() << "  (on plug-in: " << displays.connectMode() << ")"
-                << "  cursor: " << Cursor().size() << "px" << Qt::endl;
+            out << "mode: " << displays.mode() << "  (new displays: " << displays.connectMode() << ")"
+                << "  cursor: " << cursor.size() << "px" << Qt::endl;
             for (const auto &m : displays.monitors())
                 out << "  " << m.name << "  " << m.width << "x" << m.height << "  " << m.description
                     << "  @" << m.scale << (m.disabled ? "  [off]" : "") << (m.mirrorOf.isEmpty() ? "" : "  [mirrors " + m.mirrorOf + "]")
@@ -169,7 +196,11 @@ static int runCli(const QStringList &args) {
             err << usage;
             return 1;
         }
-        displays.setExtendSide(side);
+        if (!displays.extendTo(side)) {
+            err << displays.error() << Qt::endl;
+            return 1;
+        }
+        return 0;
     }
     if (!displays.apply(mode)) {
         err << displays.error() << Qt::endl;
@@ -211,6 +242,9 @@ int main(int argc, char *argv[]) {
     Displays displays;
     displays.refresh();
     Cursor cursor;
+    cursor.setProfile(displays.profileKey());
+    QObject::connect(&displays, &Displays::changed, &cursor, [&] { cursor.setProfile(displays.profileKey()); });
+    QObject::connect(&cursor, &Cursor::saved, &displays, [&] { displays.ensureProfile(); });
     Mouse mouse;
 
     // The window follows plugs and unplugs live.
@@ -219,9 +253,17 @@ int main(int argc, char *argv[]) {
     refreshSoon.setSingleShot(true);
     refreshSoon.setInterval(300);
     QObject::connect(&refreshSoon, &QTimer::timeout, &displays, &Displays::refresh);
+    // And once more when the watcher has made or applied the profile.
+    QTimer refreshLater;
+    refreshLater.setSingleShot(true);
+    refreshLater.setInterval(1800);
+    QObject::connect(&refreshLater, &QTimer::timeout, &displays, &Displays::refresh);
+    refreshLater.start();
     QObject::connect(&events, &HyprEvents::received, [&](const QString &name, const QString &) {
-        if (name.startsWith("monitor"))
+        if (name.startsWith("monitor")) {
             refreshSoon.start();
+            refreshLater.start();
+        }
     });
 
     // Make sure the plug-in watcher runs even before the next login, so the

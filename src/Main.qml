@@ -21,6 +21,17 @@ ApplicationWindow {
     readonly property bool ready: displays.hasExternal
     readonly property string laptopName: displays.hasLaptop ? qsTr("Laptop") : qsTr("Main display")
 
+    // "Extend right · 150% · 32 px cursor", with only what the profile holds.
+    function describe(profile) {
+        const sides = { left: qsTr("Extend left"), right: qsTr("Extend right"), up: qsTr("Extend up"), down: qsTr("Extend down") }
+        const modes = { mirror: qsTr("Mirror"), extend: sides[profile.side], external: qsTr("External only"),
+                        internal: displays.hasLaptop ? qsTr("Laptop only") : qsTr("Main only") }
+        const parts = [modes[profile.mode] || qsTr("Not arranged")]
+        if (profile.scale > 0) parts.push(Math.round(profile.scale * 100) + "%")
+        if (profile.cursorSize > 0) parts.push(qsTr("%1 px cursor").arg(profile.cursorSize))
+        return parts.join("  ·  ")
+    }
+
     function pick(mode) { if (ready) displays.apply(mode) }
     function extend(side) { if (ready) displays.extendTo(side) }
 
@@ -82,7 +93,7 @@ ApplicationWindow {
                                 font.pixelSize: 12
                                 color: modelData.disabled ? "#6a6a72" : "#c8c8ce"
                                 text: (modelData.primary ? win.laptopName
-                                                         : (modelData.description.split(" 0x")[0] || modelData.name))
+                                                         : modelData.label)
                                       + "  ·  " + modelData.width + "×" + modelData.height
                                       + (modelData.disabled ? "  ·  " + qsTr("off") : "")
                             }
@@ -191,12 +202,73 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
             }
 
-            // What happens on its own when a display is plugged in.
+            // The displays CastME remembers, each with its own choices.
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; height: 1; color: "#24242a" }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Label {
+                    text: qsTr("Profiles")
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    color: "#ececf0"
+                }
+                Label {
+                    text: displays.hasExternal
+                          ? qsTr("Arrangement, scaling, and cursor size are saved for %1 and come back when you reconnect it.").arg(displays.profileName)
+                          : qsTr("Each display you connect gets its own arrangement, scaling, and cursor size.")
+                    color: "#6a6a72"
+                    font.pixelSize: 12
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
+            }
+            Repeater {
+                model: displays.profiles
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Label {
+                            text: modelData.name
+                            color: "#c8c8ce"
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            text: win.describe(modelData)
+                            color: "#6a6a72"
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+                    }
+                    Label {
+                        visible: modelData.connected
+                        text: qsTr("Connected")
+                        color: theme.accent
+                        font.pixelSize: 12
+                    }
+                    Button {
+                        text: qsTr("Forget")
+                        flat: true
+                        onClicked: displays.forgetProfile(modelData.key)
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 500
+                        ToolTip.text: qsTr("It starts fresh the next time it's connected")
+                    }
+                }
+            }
+
+            // What a display gets the first time it is plugged in.
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
                 Label {
-                    text: qsTr("When a display is plugged in")
+                    text: qsTr("Start new displays with")
                     color: "#c8c8ce"
                     font.pixelSize: 14
                     Layout.fillWidth: true
@@ -241,7 +313,7 @@ ApplicationWindow {
                         spacing: 2
                         Label {
                             text: qsTr("Scaling · %1").arg(modelData.primary ? win.laptopName
-                                                    : (modelData.description.split(" 0x")[0] || modelData.name))
+                                                    : modelData.label)
                             color: "#c8c8ce"
                             font.pixelSize: 14
                             Layout.fillWidth: true
